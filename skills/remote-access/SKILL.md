@@ -3,10 +3,10 @@ name: remote-access
 description: Mac ↔ WSL ↔ Windows fleet; use to run something on the other machine, open a URL or file in Aside, move files or clipboard between them, reach a dev server port, or when a machine, SSH or WSL is unreachable or after a crash or reboot.
 ---
 
-Three machines on Tailscale. Run everything from WSL; only `recover` needs the Mac.
+Three machines on Tailscale. Agents run on either the Mac or WSL. Run `remote-access` commands on WSL (from the Mac, over `ssh <host>`); only `recover` needs the Mac.
 
-- **Mac**: orchestrator; runs Aside.
-- **WSL**: where agents run; `ssh <host>` (config `host`).
+- **Mac**: runs Aside and agents.
+- **WSL**: runs agents; `ssh <host>` (config `host`).
 - **Windows**: recovery path only; `ssh <windows.host>` on port 2222, PowerShell.
 
 Config: `~/Library/Application Support/remote-access/config.json` (Mac), `~/.config/remote-access/config.json` (WSL).
@@ -26,8 +26,9 @@ Config: `~/Library/Application Support/remote-access/config.json` (Mac), `~/.con
 
 If Windows is unreachable too (laptop off Tailscale), a human must go to the machine; say so.
 
+Ask before `wsl --shutdown` or restarting WSL; it kills running agents.
+
 Never:
 
 - run Windows sshd on port 22 (WSL's sshd owns it under mirrored networking);
-- `wsl --shutdown` or restart WSL without asking; it kills running agents;
 - run `init`, `install`, `install-helpers` or `uninstall` unasked; they're setup.
