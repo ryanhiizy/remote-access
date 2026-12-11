@@ -63,7 +63,7 @@ Needs Tailscale on both machines, Rust 1.85+, and Unison 2.52+ for skills sync.
 2. `%USERPROFILE%\.wslconfig`:
    ```ini
    [wsl2]
-   memory=<RAM minus 4>GB
+   memory=<RAM minus 6>GB   # less headroom starves Windows and freezes WSL
    swap=0                    # disk swap read errors crash the VM; zram replaces it
    networkingMode=mirrored
    ```
@@ -85,7 +85,7 @@ Needs Tailscale on both machines, Rust 1.85+, and Unison 2.52+ for skills sync.
 
 1. Enable systemd (`[boot] systemd=true` in `/etc/wsl.conf`), install `openssh-server`,
    `curl` and `iproute2`, and allow key logins only.
-2. Install the helpers (they also install 16 GB of zram swap and earlyoom's settings, or print the sudo commands):
+2. Install the helpers (they also install 16 GB of zram swap and earlyoom's settings, or print sudo commands you must run; `status` reports `memoryGuard drifted` until they match):
    ```sh
    cargo install --locked --path . --root ~/.local
    remote-access install-helpers

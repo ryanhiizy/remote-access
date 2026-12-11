@@ -1,5 +1,6 @@
 use crate::Res;
 use crate::config::{Config, LABEL, MAC, Paths, locations, plist, pretty, shell_quote, tunnel_args};
+use crate::helpers::{EARLYOOM_SETTINGS, EARLYOOM_TARGET, ZRAM_TARGET, ZRAM_UNIT};
 use crate::process::{DEFAULT_TIMEOUT, Output, capture, run, strings, uid};
 use serde_json::{Map, Value, json};
 use std::fs;
@@ -209,6 +210,13 @@ case \"$code\" in [1-5][0-9][0-9]) echo 'app ready';; *) echo 'app unavailable';
             shell_quote(&login.address)
         ));
     }
+    // install-helpers prints its root commands when sudo would prompt, so an unrun step or a hand
+    // edit leaves WSL without the swap and OOM settings that keep it from freezing.
+    checks.push(format!(
+        "{{ if systemctl is-active --quiet zram-swap && systemctl is-active --quiet earlyoom && printf %s {} | cmp -s - {ZRAM_TARGET} && printf %s {} | cmp -s - {EARLYOOM_TARGET}; then echo 'memoryGuard ready'; else echo 'memoryGuard drifted'; fi; }} &",
+        shell_quote(ZRAM_UNIT),
+        shell_quote(EARLYOOM_SETTINGS)
+    ));
     checks.push("wait".into());
     checks.join("\n")
 }
@@ -248,7 +256,7 @@ pub fn status(config: &Config) -> Report {
         .filter_map(|line| line.split_once(' ').map(|(name, state)| (name.into(), state.into())))
         .collect();
     let mut services = Map::new();
-    for name in config.service_names() {
+    for name in config.service_names().into_iter().chain(["memoryGuard"]) {
         let state = found.iter().find(|(found, _)| found == name).map_or("unavailable", |(_, state)| state.as_str());
         services.insert(name.into(), state.into());
     }
@@ -283,6 +291,9 @@ pub fn status_text(report: &Value) -> String {
         if let Some(states) = report[group].as_object() {
             lines.extend(states.iter().map(|(name, state)| format!("  {name}: {}", state.as_str().unwrap_or(""))));
         }
+    }
+    if report["services"]["memoryGuard"] == "drifted" {
+        lines.push("  memoryGuard drifted: run remote-access install-helpers and any sudo commands it prints".into());
     }
     let windows = report["windows"].as_str();
     if let Some(windows) = windows {
@@ -568,7 +579,8 @@ mod tests {
     #[test]
     fn probe_runs_checks_in_parallel_and_reports_one_line_each() {
         let script = probe_script(&config(Value::Null));
-        assert_eq!(script.matches("} &").count(), 2);
+        assert_eq!(script.matches("} &").count(), 3);
+        assert!(script.contains("echo 'memoryGuard ready'; else echo 'memoryGuard drifted'"));
         assert!(script.ends_with("\nwait"));
         let output = run("/bin/sh", &strings(["-n"]), Some(&script), DEFAULT_TIMEOUT);
         assert!(output.is_ok(), "{output:?}");
@@ -581,6 +593,11 @@ mod tests {
         assert_eq!(
             status_text(&report),
             "mac → wsl\n  tunnel: running\n  app: unavailable\n  windows: ready\n  error: ssh failed: timeout\n  WSL down, Windows up: run remote-access recover"
+        );
+        let drifted = json!({ "side": "wsl", "host": "wsl", "services": { "memoryGuard": "drifted" } });
+        assert!(
+            status_text(&drifted)
+                .ends_with("memoryGuard drifted: run remote-access install-helpers and any sudo commands it prints")
         );
     }
 
