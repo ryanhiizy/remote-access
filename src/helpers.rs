@@ -181,7 +181,7 @@ servercmd = /opt/homebrew/bin/unison
     }))
 }
 
-const ZRAM_TARGET: &str = "/etc/systemd/system/zram-swap.service";
+pub const ZRAM_TARGET: &str = "/etc/systemd/system/zram-swap.service";
 pub const ZRAM_UNIT: &str = include_str!("../wsl/zram-swap.service");
 
 pub fn zram_commands(unit: &str) -> Vec<String> {
@@ -218,7 +218,7 @@ pub fn install_zram(directory: &Path) -> Value {
     }
 }
 
-const EARLYOOM_TARGET: &str = "/etc/default/earlyoom";
+pub const EARLYOOM_TARGET: &str = "/etc/default/earlyoom";
 pub const EARLYOOM_SETTINGS: &str = include_str!("../wsl/earlyoom");
 
 pub fn earlyoom_commands(settings: &str, installed: bool) -> Vec<String> {
@@ -459,7 +459,7 @@ mod tests {
         for line in [
             "ExecStart=zramctl --size 16G --algorithm lzo-rle /dev/zram0",
             "ExecStart=swapon --priority 100 /dev/zram0",
-            "ExecStop=zramctl --reset /dev/zram0",
+            "ExecStop=sh -c 'echo 1 > /sys/block/zram0/reset'",
             "WantedBy=multi-user.target",
         ] {
             assert!(ZRAM_UNIT.contains(line), "{line}");
@@ -477,6 +477,7 @@ mod tests {
     #[test]
     fn earlyoom_settings_and_install_commands() {
         assert!(EARLYOOM_SETTINGS.contains("EARLYOOM_ARGS=\"-m 6 -s 15 -r 0 --avoid ^(sshd|"));
+        assert!(!EARLYOOM_SETTINGS.contains('\\'), "systemd strips backslashes from env files");
         assert_eq!(
             earlyoom_commands("/home/o'neil/earlyoom", false),
             [

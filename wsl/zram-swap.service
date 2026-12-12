@@ -9,11 +9,17 @@ After=local-fs.target
 Type=oneshot
 RemainAfterExit=yes
 ExecStart=modprobe zram
+# zramctl --reset removes the device, so a restart must add it back.
+ExecStart=sh -c '[ -e /dev/zram0 ] || cat /sys/class/zram-control/hot_add'
 ExecStart=zramctl --size 16G --algorithm lzo-rle /dev/zram0
 ExecStart=mkswap -L zram0 /dev/zram0
 ExecStart=swapon --priority 100 /dev/zram0
+# zram is far faster than disk, so swap anonymous memory before dropping page cache, one page at a
+# time; Pop!_OS ships these values for zram.
+ExecStart=sysctl -w vm.swappiness=180 vm.page-cluster=0
+ExecStop=sysctl -w vm.swappiness=60 vm.page-cluster=3
 ExecStop=swapoff /dev/zram0
-ExecStop=zramctl --reset /dev/zram0
+ExecStop=sh -c 'echo 1 > /sys/block/zram0/reset'
 
 [Install]
 WantedBy=multi-user.target
