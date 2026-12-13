@@ -427,7 +427,12 @@ mod tests {
         private_write(&binary, "#!/bin/sh\nprintf '%s|' \"$@\"\n", 0o700).unwrap();
         install_helpers(&home, &binary).unwrap();
         let run = |name: &str, args: &[&str]| {
-            let output = Command::new(home.join(".local/bin").join(name)).args(args).output().unwrap();
+            // A concurrent fork can briefly inherit the new script's write fd
+            // on Linux. Check permissions, then read it through its interpreter.
+            use std::os::unix::fs::PermissionsExt;
+            let script = home.join(".local/bin").join(name);
+            assert_ne!(script.metadata().unwrap().permissions().mode() & 0o100, 0);
+            let output = Command::new("/bin/sh").arg(script).args(args).output().unwrap();
             String::from_utf8(output.stdout).unwrap()
         };
         assert_eq!(run("aside", &["repl", "", "it's"]), "aside|repl||it's|");

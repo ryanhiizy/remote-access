@@ -5,7 +5,8 @@ use std::path::Path;
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::mpsc;
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use wait_timeout::ChildExt;
 
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -31,7 +32,8 @@ fn drain(source: Option<impl Read + Send + 'static>) -> mpsc::Receiver<String> {
         thread::spawn(move || {
             let mut bytes = Vec::new();
             let _ = source.read_to_end(&mut bytes);
-            let _ = send.send(String::from_utf8_lossy(&bytes).into_owned());
+            let text = String::from_utf8(bytes).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned());
+            let _ = send.send(text);
         });
     }
     receive
@@ -39,17 +41,11 @@ fn drain(source: Option<impl Read + Send + 'static>) -> mpsc::Receiver<String> {
 
 /// Waits for exit, killing the child at the deadline.
 pub fn wait(child: &mut Child, timeout: Duration) -> (Option<ExitStatus>, bool) {
-    let deadline = Instant::now() + timeout;
-    loop {
-        match child.try_wait() {
-            Ok(Some(status)) => return (Some(status), false),
-            Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(10)),
-            _ => {
-                let _ = child.kill();
-                return (child.wait().ok(), true);
-            }
-        }
+    if let Ok(Some(status)) = child.wait_timeout(timeout) {
+        return (Some(status), false);
     }
+    let _ = child.kill();
+    (child.wait().ok(), true)
 }
 
 /// Runs a program to completion with captured output, optional stdin text and a deadline.
@@ -106,6 +102,7 @@ pub fn strings<const N: usize>(values: [&str; N]) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Instant;
 
     #[test]
     fn capture_feeds_stdin_and_reports_failures() {
@@ -113,6 +110,21 @@ mod tests {
         assert_eq!((output.status, output.stdout.as_str()), (Some(3), "héllo\n"));
         let error = run("/bin/sh", &strings(["-c", "echo nope >&2; exit 4"]), None, DEFAULT_TIMEOUT).unwrap_err();
         assert_eq!(error, "sh failed: nope");
+    }
+
+    #[test]
+    fn simultaneous_exits_keep_their_status_and_output() {
+        thread::scope(|scope| {
+            for code in 0..8 {
+                scope.spawn(move || {
+                    let script = format!(r"printf '\377'; exit {code}");
+                    let output = capture("/bin/sh", &strings(["-c", &script]), None, DEFAULT_TIMEOUT).unwrap();
+                    assert!(!output.timed_out);
+                    assert_eq!(output.status, Some(code));
+                    assert_eq!(output.stdout, "�");
+                });
+            }
+        });
     }
 
     #[test]
