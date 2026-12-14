@@ -14,8 +14,8 @@ plus a Windows way in when WSL is down.
 - Use Aside through Executor `aside_mac` and follow the shared `aside-browser` skill;
   see [agent browser guidance](docs/agent-browser.md) for the remote boundary.
 - Aside runs on the Mac: copy WSL inputs over first, and artifacts back over SSH.
-- Diagnose with `remote-access status --json`. `install` and `install-helpers` add the
-  [`remote-access` skill](skills/remote-access/SKILL.md) to `~/.agents/skills`.
+- Diagnose with `remote-access status --json`. The `remote-access` agent skill lives in
+  ryanhiizy/dotfiles, which syncs it to every machine.
 
 ## Commands
 
@@ -33,8 +33,6 @@ name is also its SSH host entry.
 | `pbcopy` / `pbpaste` | Mac clipboard |
 | `remote-access forward PORT [MAC_PORT]` | Mac `127.0.0.1:MAC_PORT` → WSL `localhost:PORT` until killed |
 | `remote-access start` / `stop` / `restart` / `logs` | Mac app tunnel (launchd) |
-| `remote-access skills-sync [--prefer mac\|wsl]` | Unison sync of `~/.agents/skills` |
-| `remote-access gcloud-login` | gcloud login + ADC, approved on the Mac |
 | `remote-access claude-login [--email EMAIL]` | Claude Code login on WSL, approved in the Mac browser |
 | `remote-access uninstall` | removes the Mac tunnel; keeps config and SSH keys |
 
@@ -49,12 +47,10 @@ Behaviour worth knowing:
 - The crash report comes from Windows interop on WSL and Windows SSH on the Mac. It reads the Windows System log for 7 days: last bugcheck (1001),
   unexpected shutdowns (41, 6008), restarts (1074, with process and reason), last boot
   and GPU drivers.
-- `skills-sync` skips conflicts unless you pass `--prefer`. Link agent skill directories
-  to `~/.agents/skills`, and use `~` in portable skill paths.
 
 ## Setup
 
-Needs Tailscale on both machines, Rust 1.85+, and Unison 2.52+ for skills sync.
+Needs Tailscale on both machines and Rust 1.85+.
 
 ### 1. Windows (Administrator PowerShell)
 
@@ -117,8 +113,7 @@ Needs Tailscale on both machines, Rust 1.85+, and Unison 2.52+ for skills sync.
 Add a persistent stdio MCP server `aside_mac`: command is the absolute path of
 `~/.local/bin/aside`, args `["mcp"]`, `spawnPerCall: false`.
 
-Keep the vendor skill in `~/.agents/skills/aside-browser`, with Claude's entry
-symlinked to it, and sync it with `skills-sync`.
+The `aside-browser` skill comes from ryanhiizy/dotfiles.
 
 ## Revoking access
 

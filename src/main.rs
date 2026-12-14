@@ -23,7 +23,7 @@ mac [-- COMMAND...]              Mac shell, or one command
 open URL_OR_PATH                 URL in Aside; file to ~/Downloads/WSL, opened
 forward PORT [MAC_PORT]          Mac 127.0.0.1:MAC_PORT → WSL localhost:PORT until killed
 start | stop | restart | logs    Mac app tunnel (launchd)
-skills-sync [--prefer mac|wsl] | gcloud-login | claude-login [--email EMAIL]
+claude-login [--email EMAIL]
 Setup: install-helpers | init --host WSL_TAILSCALE_NAME [--mac MAC_TAILSCALE_NAME] | install | uninstall
 Mac:   recover                   WSL down: crash report and restart over Windows SSH
 ";
@@ -80,9 +80,7 @@ fn main_with(args: &[String]) -> Res<i32> {
             say(format!("Saved {}. Review it, then run install.", paths.config.display()));
         }
         "install" => {
-            let mut report = manager::install(&read_config(&paths)?, &home)?;
-            report["skill"] = helpers::install_skill(&home)?.into();
-            say(pretty(&report));
+            say(pretty(&manager::install(&read_config(&paths)?, &home)?));
         }
         "start" => {
             manager::start(&home)?;
@@ -157,18 +155,10 @@ fn main_with(args: &[String]) -> Res<i32> {
             report["earlyoom"] = helpers::install_earlyoom(&paths.directory);
             say(pretty(&report));
         }
-        "skills-sync" => {
-            only(false, command)?;
-            return helpers::skills_sync(&home, rest);
-        }
         "claude-login" => {
             let found = options(rest, &["email"])?;
             let email = found.iter().rev().find(|(name, _)| *name == "email").map(|(_, value)| *value);
             return claude_login::login(&home, email);
-        }
-        "gcloud-login" => {
-            only(false, command)?;
-            helpers::gcloud_login(&home)?;
         }
         _ => say(HELP.trim_end()),
     }

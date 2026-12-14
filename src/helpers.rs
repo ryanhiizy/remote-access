@@ -4,12 +4,8 @@ use crate::manager::private_write;
 use crate::process::{DEFAULT_TIMEOUT, capture, exec, strings, uid};
 use serde_json::{Value, json};
 use std::fs;
-use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::sync::mpsc;
-use std::thread;
-use std::time::Duration;
+use std::process::Command;
 
 struct Mac {
     paths: Paths,
@@ -90,21 +86,6 @@ fn write_script(file: &Path, text: &str) -> Res<()> {
     private_write(file, text, 0o700)
 }
 
-pub const SKILL: &str = include_str!("../skills/remote-access/SKILL.md");
-
-/// The agent skill, in the directory skills-sync carries to the other machine. Claude Code
-/// loads only ~/.claude/skills, so link it there like the other skills; never replace an entry.
-pub fn install_skill(home: &Path) -> Res<String> {
-    private_write(&home.join(".agents/skills/remote-access/SKILL.md"), SKILL, 0o644)?;
-    let claude = home.join(".claude/skills");
-    let link = claude.join("remote-access");
-    if claude.is_dir() && fs::symlink_metadata(&link).is_err() {
-        std::os::unix::fs::symlink("../../.agents/skills/remote-access", &link)
-            .map_err(|error| format!("{}: {error}", link.display()))?;
-    }
-    Ok("~/.agents/skills/remote-access".into())
-}
-
 pub fn install_helpers(home: &Path, binary: &Path) -> Res<Value> {
     let mac = mac_setup(home)?;
     let bin = home.join(".local/bin");
@@ -149,35 +130,9 @@ pub fn install_helpers(home: &Path, binary: &Path) -> Res<Value> {
     for old in ["aside-client.mjs", "open.mjs", "browser-client.mjs"] {
         let _ = fs::remove_file(mac.paths.directory.join(old));
     }
-    // Unison profile for skills-sync. Skills must use ~ rather than absolute home paths.
-    let home_text = home.display();
-    private_write(
-        &home.join(".unison/skills.prf"),
-        format!(
-            "root = {home_text}
-root = ssh://{host}//Users/{user}
-path = .agents
-path = .claude/skills
-path = .codex/skills
-ignore = Name .DS_Store
-ignore = Name __pycache__
-ignore = Path .codex/skills/.system
-ignore = Path .claude/skills/synced
-links = true
-perms = 0o111
-sshargs = -F {ssh_config}
-servercmd = /opt/homebrew/bin/unison
-",
-            host = mac.host,
-            user = mac.user,
-        ),
-        0o600,
-    )?;
     Ok(json!({
         "browser": bin.join("remote-access-browser").display().to_string(),
         "helpers": ["aside", "xdg-open", "sensible-browser", "www-browser", "pbcopy", "pbpaste"],
-        "skill": install_skill(home)?,
-        "unison": "~/.unison/skills.prf",
     }))
 }
 
@@ -258,115 +213,6 @@ pub fn install_earlyoom(directory: &Path) -> Value {
     }
 }
 
-pub fn skills_sync(home: &Path, args: &[String]) -> Res<i32> {
-    let prefer = match args {
-        [] => None,
-        [flag, side] if flag == "--prefer" && (side == "mac" || side == "wsl") => Some(side.as_str()),
-        _ => return Err("Usage: remote-access skills-sync [--prefer mac|wsl]".into()),
-    };
-    let mac = mac_setup(home)?;
-    let mut command = Command::new("unison");
-    command.args(["skills", "-batch", "-terse"]);
-    match prefer {
-        Some("wsl") => command.arg("-prefer").arg(home),
-        Some(_) => command.args(["-prefer".into(), format!("ssh://{}//Users/{}", mac.host, mac.user)]),
-        None => &mut command,
-    };
-    let status = command.status().map_err(|_| "Install Unison 2.52+ on both machines (brew install unison).")?;
-    // Unison exits 1 when it skipped conflicts; rerun with --prefer to resolve.
-    Ok(status.code().unwrap_or(1))
-}
-
-fn after<'a>(text: &'a str, marker: &str, end: impl Fn(char) -> bool) -> Option<&'a str> {
-    let start = text.find(marker)? + marker.len();
-    let length = text[start..].find(end)?;
-    Some(&text[start..start + length])
-}
-
-/// Refreshes gcloud's login and ADC together. Google's --no-browser flow runs on WSL;
-/// its bootstrap step runs on the Mac, which opens the consent page in the user's
-/// browser. Never prints the URLs: they carry OAuth state and codes.
-pub fn gcloud_login(home: &Path) -> Res<()> {
-    let mac = mac_setup(home)?;
-    let mut local = Command::new("gcloud")
-        .args(["auth", "login", "--update-adc", "--no-browser"])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|_| "gcloud is not installed on WSL.")?;
-    let (send, receive) = mpsc::channel::<Option<String>>();
-    for stream in [
-        local.stdout.take().map(|s| Box::new(s) as Box<dyn Read + Send>),
-        local.stderr.take().map(|s| Box::new(s) as _),
-    ] {
-        let (send, mut stream) = (send.clone(), stream.expect("piped"));
-        thread::spawn(move || {
-            let mut buffer = [0; 4096];
-            // Keep draining after the match so gcloud never blocks on a full pipe.
-            while let Ok(read @ 1..) = stream.read(&mut buffer) {
-                let _ = send.send(Some(String::from_utf8_lossy(&buffer[..read]).into_owned()));
-            }
-            let _ = send.send(None);
-        });
-    }
-    drop(send);
-    let (mut output, mut open) = (String::new(), 2);
-    let bootstrap = loop {
-        match receive.recv() {
-            Ok(Some(chunk)) => output.push_str(&chunk),
-            Ok(None) => open -= 1,
-            Err(_) => open = 0,
-        }
-        if let Some(bootstrap) = after(&output, "--remote-bootstrap=\"", |c| c == '"') {
-            break bootstrap.to_owned();
-        }
-        if open == 0 {
-            let code =
-                local.wait().ok().and_then(|status| status.code()).map_or("signal".into(), |code| code.to_string());
-            return Err(format!("gcloud exited ({code}) before offering a remote login."));
-        }
-    };
-    crate::say("Approve the Google sign-in that opened on your Mac (waiting up to 5 minutes)...");
-    // gcloud asks to confirm the bootstrap came from a trusted machine; it did (our WSL
-    // process above). Clear SSH variables so it opens the Mac's browser.
-    let command = format!(
-        "printf 'y\\n' | env -u SSH_CONNECTION -u SSH_CLIENT -u SSH_TTY gcloud auth login --remote-bootstrap={}",
-        shell_quote(&bootstrap)
-    );
-    let mut ssh = strings(["-T", "-F"]);
-    ssh.extend([mac.paths.ssh_config.display().to_string(), mac.host, format!("zsh -lc {}", shell_quote(&command))]);
-    let reply = capture("/usr/bin/ssh", &ssh, None, Duration::from_secs(300)).ok().and_then(|mac| {
-        let text = format!("{}{} ", mac.stdout, mac.stderr);
-        ["http://localhost", "https://localhost"].iter().find_map(|prefix| {
-            after(&text, prefix, char::is_whitespace)
-                .filter(|rest| !rest.is_empty())
-                .map(|rest| format!("{prefix}{rest}"))
-        })
-    });
-    let Some(reply) = reply else {
-        let _ = local.kill();
-        return Err("The Mac sign-in did not complete. Check gcloud is installed on the Mac, then retry.".into());
-    };
-    if let Some(mut stdin) = local.stdin.take() {
-        let _ = writeln!(stdin, "{reply}");
-    }
-    if !local.wait().is_ok_and(|status| status.success()) {
-        return Err("gcloud rejected the sign-in result; retry remote-access gcloud-login.".into());
-    }
-    let adc = Command::new("gcloud")
-        .args(["auth", "application-default", "print-access-token"])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .is_ok_and(|status| status.success());
-    if !adc {
-        return Err("gcloud login refreshed, but ADC still fails; run gcloud auth application-default login.".into());
-    }
-    crate::say("gcloud login and ADC refreshed.");
-    Ok(())
-}
-
 pub fn binary() -> Res<PathBuf> {
     std::env::current_exe().and_then(fs::canonicalize).map_err(|error| format!("Cannot locate this binary: {error}"))
 }
@@ -440,19 +286,6 @@ mod tests {
         assert_eq!(run("xdg-open", &["file:///tmp"]), "open|--|file:///tmp|");
         assert_eq!(run("xdg-open", &["/"]), "open|--|/|");
         assert!(!directory.join("open.mjs").exists());
-        assert_eq!(fs::read_to_string(home.join(".agents/skills/remote-access/SKILL.md")).unwrap(), SKILL);
-        // No ~/.claude/skills yet: nothing is created there.
-        assert!(!home.join(".claude").exists());
-        let link = home.join(".claude/skills/remote-access");
-        fs::create_dir_all(link.parent().unwrap()).unwrap();
-        install_skill(&home).unwrap();
-        assert_eq!(fs::read_link(&link).unwrap(), Path::new("../../.agents/skills/remote-access"));
-        assert_eq!(fs::read_to_string(link.join("SKILL.md")).unwrap(), SKILL);
-        // An existing entry is left alone.
-        fs::remove_file(&link).unwrap();
-        fs::create_dir(&link).unwrap();
-        install_skill(&home).unwrap();
-        assert!(fs::symlink_metadata(&link).unwrap().is_dir());
         // A native Aside CLI is never replaced.
         fs::write(home.join(".local/bin/aside"), b"\x7fELF\xff\xfe").unwrap();
         assert!(install_helpers(&home, &binary).unwrap_err().contains("already exists"));
@@ -493,12 +326,5 @@ mod tests {
             ]
         );
         assert_eq!(earlyoom_commands("/x/earlyoom", true)[0], "install -m 0644 '/x/earlyoom' /etc/default/earlyoom");
-    }
-
-    #[test]
-    fn after_extracts_bounded_values() {
-        let text = "run: gcloud auth login --remote-bootstrap=\"https://x/?a=1\" now";
-        assert_eq!(after(text, "--remote-bootstrap=\"", |c| c == '"'), Some("https://x/?a=1"));
-        assert_eq!(after("no marker", "--remote-bootstrap=\"", |c| c == '"'), None);
     }
 }
