@@ -1,5 +1,5 @@
 use crate::Res;
-use crate::config::{Config, LABEL, MAC, Paths, locations, plist, pretty, shell_quote, tunnel_args};
+use crate::config::{Config, LABEL, MAC, Paths, locations, plist, pretty, shell_quote, tunnel_args, tunnel_script};
 use crate::helpers::{EARLYOOM_SETTINGS, EARLYOOM_TARGET, ZRAM_TARGET, ZRAM_UNIT};
 use crate::process::{DEFAULT_TIMEOUT, Output, capture, run, strings, uid};
 use serde_json::{Map, Value, json};
@@ -446,8 +446,8 @@ pub fn install(config: &Config, home: &Path) -> Res<Value> {
     let saved = format!("{}\n", pretty(&config.to_json()));
     private_write(&paths.config, &saved, 0o600)?;
     let log = paths.directory.join("tunnel.log").display().to_string();
-    let mut program = vec![String::from("/usr/bin/ssh")];
-    program.extend(tunnel_args(config));
+    private_write(&paths.tunnel, tunnel_script(&tunnel_args(config)), 0o755)?;
+    let program = [paths.tunnel.display().to_string()];
     private_write(&plist_file(&paths), plist(LABEL, &program, &log), 0o644)?;
     start(home)?;
 
@@ -535,10 +535,16 @@ pub fn forward_args(config: &Config, port: u16, local: u16) -> Vec<String> {
 
 pub fn uninstall(home: &Path) -> Res<()> {
     stop()?;
-    match fs::remove_file(plist_file(&locations(home, true))) {
-        Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error.to_string()),
-        _ => Ok(()),
+    let paths = locations(home, true);
+    for file in [plist_file(&paths), paths.tunnel] {
+        match fs::remove_file(&file) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                return Err(format!("{}: {error}", file.display()));
+            }
+            _ => {}
+        }
     }
+    Ok(())
 }
 
 #[cfg(test)]

@@ -22,6 +22,8 @@ pub struct Paths {
     pub config: PathBuf,
     pub ssh_config: PathBuf,
     pub agents: PathBuf,
+    /// Mac launchd runs this wrapper, so Login Items shows "remote-access-tunnel" instead of "ssh".
+    pub tunnel: PathBuf,
 }
 
 pub fn locations(home: &Path, mac: bool) -> Paths {
@@ -31,6 +33,7 @@ pub fn locations(home: &Path, mac: bool) -> Paths {
         config: directory.join("config.json"),
         ssh_config: directory.join("mac-ssh.conf"),
         agents: home.join("Library/LaunchAgents"),
+        tunnel: home.join(".local/bin/remote-access-tunnel"),
         directory,
     }
 }
@@ -225,6 +228,12 @@ pub fn tunnel_args(config: &Config) -> Vec<String> {
     args
 }
 
+/// macOS names a background item after its executable, so launchd runs this script, not ssh.
+pub fn tunnel_script(args: &[String]) -> String {
+    let args: Vec<String> = args.iter().map(|arg| shell_quote(arg)).collect();
+    format!("#!/bin/sh\nexec /usr/bin/ssh {}\n", args.join(" "))
+}
+
 pub fn plist(name: &str, args: &[String], log: &str) -> String {
     let args: String = args.iter().map(|arg| format!("<string>{}</string>", xml(arg))).collect();
     let log = xml(log);
@@ -306,5 +315,7 @@ mod tests {
         assert_eq!(args[args.len() - 3..], ["-L", "127.0.0.1:8080:127.0.0.1:8080", "laptop.ts.net"]);
         assert!(args.contains(&"ExitOnForwardFailure=yes".into()));
         assert!(plist(LABEL, &["a&<b>".into()], "/l").contains("<string>a&amp;&lt;b&gt;</string>"));
+        assert!(tunnel_script(&args).starts_with("#!/bin/sh\nexec /usr/bin/ssh '-N' "));
+        assert!(tunnel_script(&args).ends_with(" 'laptop.ts.net'\n"));
     }
 }
