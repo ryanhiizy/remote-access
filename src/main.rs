@@ -23,7 +23,7 @@ mac [-- COMMAND...]              Mac shell, or one command
 open URL_OR_PATH                 URL in Aside; file to ~/Downloads/WSL, opened
 forward PORT [MAC_PORT]          Mac 127.0.0.1:MAC_PORT → WSL localhost:PORT until killed
 start | stop | restart | logs    Mac app tunnel (launchd)
-claude-login [--email EMAIL]
+claude-login [--email EMAIL]     Claude Code login on WSL, approved in the Mac browser
 Setup: install-helpers | init --host WSL_TAILSCALE_NAME [--mac MAC_TAILSCALE_NAME] | install | uninstall
 Mac:   recover                   WSL down: crash report and restart over Windows SSH
 ";
