@@ -4,7 +4,7 @@ use crate::helpers::{EARLYOOM_SETTINGS, EARLYOOM_TARGET, ZRAM_TARGET, ZRAM_UNIT}
 use crate::process::{DEFAULT_TIMEOUT, Output, capture, run, strings, uid};
 use serde_json::{Map, Value, json};
 use std::fs;
-use std::io::Write;
+use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
@@ -225,6 +225,35 @@ fn launchctl(args: &[String]) -> Res<String> {
     run("/bin/launchctl", args, None, DEFAULT_TIMEOUT)
 }
 
+/// Read only enough of the tunnel log to recover the last 30 complete lines.
+pub fn recent_log(path: &Path) -> io::Result<String> {
+    let mut file = fs::File::open(path)?;
+    let end = file.metadata()?.len();
+    let mut window = 8192;
+    let mut bytes = Vec::new();
+    loop {
+        let offset = end.saturating_sub(window);
+        file.seek(SeekFrom::Start(offset))?;
+        bytes.resize((end - offset) as usize, 0);
+        file.read_exact(&mut bytes)?;
+        // The first fragment may start in the middle of a UTF-8 code point.
+        let lines = if offset == 0 {
+            Some(&bytes[..])
+        } else {
+            bytes.iter().position(|b| *b == b'\n').map(|i| &bytes[i + 1..])
+        };
+        if let Some(lines) = lines {
+            let text = std::str::from_utf8(lines).map_err(io::Error::other)?;
+            let mut tail: Vec<_> = text.trim_end().lines().rev().take(30).collect();
+            if offset == 0 || tail.len() == 30 {
+                tail.reverse();
+                return Ok(tail.join("\n"));
+            }
+        }
+        window = window.saturating_mul(2);
+    }
+}
+
 fn agent_state(name: &str) -> &'static str {
     match launchctl(&[String::from("print"), format!("gui/{}/{name}", uid())]) {
         Ok(output) if output.contains("state = running") => "running",
@@ -241,29 +270,25 @@ pub struct Report {
 pub fn status(config: &Config) -> Report {
     let probe = probe_script(config);
     // Separates "Windows down" (laptop off or offline) from "WSL down" (recover).
-    let (windows, local_crash, output) = thread::scope(|scope| {
+    let (windows, local_crash, tunnel, output) = thread::scope(|scope| {
+        let tunnel = MAC.then(|| scope.spawn(|| agent_state(LABEL)));
         let windows = (MAC && config.windows.is_some()).then(|| scope.spawn(|| crash_report(config)));
         let local_crash = (!MAC).then(|| scope.spawn(local_crash_report));
         let output =
             if MAC { ssh(config, &probe) } else { run("/bin/sh", &strings(["-s"]), Some(&probe), DEFAULT_TIMEOUT) };
         let join = |check: thread::ScopedJoinHandle<_>| check.join().unwrap_or(None);
-        (windows.map(join), local_crash.and_then(join), output)
+        (windows.map(join), local_crash.and_then(join), tunnel.map(|t| t.join().unwrap_or("not loaded")), output)
     });
-    let found: Vec<(String, String)> = output
-        .as_deref()
-        .unwrap_or("")
-        .lines()
-        .filter_map(|line| line.split_once(' ').map(|(name, state)| (name.into(), state.into())))
-        .collect();
+    let found: Vec<(&str, &str)> =
+        output.as_deref().unwrap_or("").lines().filter_map(|line| line.split_once(' ')).collect();
     let mut services = Map::new();
     for name in config.service_names().into_iter().chain(["memoryGuard"]) {
-        let state = found.iter().find(|(found, _)| found == name).map_or("unavailable", |(_, state)| state.as_str());
+        let state = found.iter().find(|(found, _)| *found == name).map_or("unavailable", |(_, state)| *state);
         services.insert(name.into(), state.into());
     }
     let mut healthy = services.values().all(|state| state == "ready" || state == "available");
     let mut report = json!({ "side": if MAC { "mac" } else { "wsl" }, "host": config.host, "services": services });
-    if MAC {
-        let tunnel = agent_state(LABEL);
+    if let Some(tunnel) = tunnel {
         healthy &= tunnel == "running";
         report["agents"] = json!({ "tunnel": tunnel });
     }

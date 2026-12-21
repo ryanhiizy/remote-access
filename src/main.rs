@@ -96,9 +96,8 @@ fn main_with(args: &[String]) -> Res<i32> {
             manager::uninstall(&home)?;
         }
         "logs" => {
-            if let Ok(log) = std::fs::read_to_string(paths.directory.join("tunnel.log")) {
-                let lines: Vec<&str> = log.trim_end().lines().collect();
-                say(lines[lines.len().saturating_sub(30)..].join("\n"));
+            if let Ok(log) = manager::recent_log(&paths.directory.join("tunnel.log")) {
+                say(log);
             }
         }
         "recover" => {
@@ -166,8 +165,14 @@ fn main_with(args: &[String]) -> Res<i32> {
 }
 
 fn main() {
-    let args: Option<Vec<String>> = std::env::args_os().skip(1).map(|arg| arg.into_string().ok()).collect();
-    let result = args.ok_or_else(|| "Arguments must be UTF-8.".to_owned()).and_then(|args| main_with(&args));
+    let mut argv = std::env::args_os();
+    let exe = argv.next().unwrap_or_default();
+    let name = std::path::Path::new(&exe).file_name().and_then(|s| s.to_str()).unwrap_or_default();
+    let args: Option<Vec<_>> = argv.map(|arg| arg.into_string().ok()).collect();
+    let result = args
+        .ok_or_else(|| "Arguments must be UTF-8.".to_owned())
+        .and_then(|args| if MAC { Ok(args) } else { helpers::route(name, args) })
+        .and_then(|args| main_with(&args));
     std::process::exit(match result {
         Ok(code) => code,
         Err(error) => {

@@ -4,6 +4,7 @@ use crate::manager::private_write;
 use crate::process::{DEFAULT_TIMEOUT, capture, exec, strings, uid};
 use serde_json::{Value, json};
 use std::fs;
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -82,50 +83,63 @@ pub fn forward(home: &Path, port: u16, mac_port: u16) -> Res<()> {
 
 const ASIDE_MARKER: &str = "remote-access Aside proxy";
 
-fn write_script(file: &Path, text: &str) -> Res<()> {
-    private_write(file, text, 0o700)
+// The seven WSL helpers are aliases of the installed binary. This keeps
+// updates atomic and avoids a shell process on every browser or clipboard call.
+pub fn route(name: &str, mut args: Vec<String>) -> Res<Vec<String>> {
+    match name {
+        "aside" => args.insert(0, "aside".into()),
+        "remote-access-browser" | "sensible-browser" | "www-browser" | "xdg-open" => {
+            if name == "xdg-open"
+                && !args.first().is_some_and(|target| {
+                    ["http://", "https://", "file://"].iter().any(|scheme| target.starts_with(scheme))
+                        || (args.len() == 1 && Path::new(target).exists())
+                })
+            {
+                exec("/usr/bin/xdg-open", &args)?;
+            }
+            args.splice(..0, strings(["open", "--"]));
+        }
+        "pbcopy" | "pbpaste" => {
+            let mac = mac_setup(&crate::config::home()?)?;
+            let error = Command::new("/usr/bin/ssh")
+                .args(["-T", "-F"])
+                .arg(mac.paths.ssh_config)
+                .arg(mac.host)
+                .arg(format!("LANG=en_US.UTF-8 /usr/bin/{name}"))
+                .exec();
+            return Err(format!("ssh: {error}"));
+        }
+        _ => {}
+    }
+    Ok(args)
 }
 
 pub fn install_helpers(home: &Path, binary: &Path) -> Res<Value> {
     let mac = mac_setup(home)?;
     let bin = home.join(".local/bin");
-    let aside_shim = bin.join("aside");
-    // Replace only our own proxy; anything else there is a real Aside CLI.
-    match fs::read(&aside_shim) {
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Ok(bytes) if bytes.windows(ASIDE_MARKER.len()).any(|window| window == ASIDE_MARKER.as_bytes()) => {}
-        _ => {
-            return Err(
-                "An Aside CLI already exists in ~/.local/bin; leave it intact or remove it before installing the proxy."
-                    .into(),
-            );
+    fs::create_dir_all(&bin).map_err(|e| e.to_string())?;
+    let aside = bin.join("aside");
+    // Recognise both our own link and the old marked script. Leave any native CLI alone.
+    let ours = fs::read_link(&aside).is_ok_and(|target| target == binary);
+    if !ours && aside.symlink_metadata().is_ok() {
+        let legacy = !aside.is_symlink()
+            && fs::read_to_string(&aside).is_ok_and(|body| body.starts_with(&format!("#!/bin/sh\n# {ASIDE_MARKER}\n")));
+        if !legacy {
+            return Err("An Aside CLI already exists in ~/.local/bin; leave it intact or remove it before installing the proxy.".into());
         }
     }
-    let binary = shell_quote(&binary.display().to_string());
-    let invoke = format!("exec {binary} open -- \"$@\"");
-    for name in ["remote-access-browser", "sensible-browser", "www-browser"] {
-        write_script(&bin.join(name), &format!("#!/bin/sh\n{invoke}\n"))?;
+    for name in ["aside", "remote-access-browser", "sensible-browser", "www-browser", "xdg-open", "pbcopy", "pbpaste"] {
+        let target = bin.join(name);
+        if fs::read_link(&target).is_ok_and(|dest| dest == binary) {
+            continue;
+        }
+        let tmp = bin.join(format!(".{name}.{}.tmp", std::process::id()));
+        std::os::unix::fs::symlink(binary, &tmp).map_err(|e| format!("{}: {e}", tmp.display()))?;
+        if let Err(e) = fs::rename(&tmp, &target) {
+            let _ = fs::remove_file(&tmp);
+            return Err(format!("{}: {e}", target.display()));
+        }
     }
-    // Web URLs, file URLs and existing paths open on the Mac; anything else goes to the system helper.
-    write_script(
-        &bin.join("xdg-open"),
-        &format!(
-            "#!/bin/sh\ncase \"$1\" in http://*|https://*|file://*) {invoke} ;; esac\nif [ \"$#\" -eq 1 ] && [ -e \"$1\" ]; then {invoke}; fi\nexec /usr/bin/xdg-open \"$@\"\n"
-        ),
-    )?;
-    write_script(&aside_shim, &format!("#!/bin/sh\n# {ASIDE_MARKER}\nexec {binary} aside \"$@\"\n"))?;
-    // UTF-8 so non-ASCII text survives the non-interactive SSH session.
-    let ssh_config = mac.paths.ssh_config.display().to_string();
-    let direct = |command: &str| {
-        format!(
-            "#!/bin/sh\nexec /usr/bin/ssh -T -F {} {} {}\n",
-            shell_quote(&ssh_config),
-            shell_quote(&mac.host),
-            shell_quote(&format!("LANG=en_US.UTF-8 {command}"))
-        )
-    };
-    write_script(&bin.join("pbcopy"), &direct("/usr/bin/pbcopy"))?;
-    write_script(&bin.join("pbpaste"), &direct("/usr/bin/pbpaste"))?;
     // Earlier Node versions ran helpers from snapshots here.
     for old in ["aside-client.mjs", "open.mjs", "browser-client.mjs"] {
         let _ = fs::remove_file(mac.paths.directory.join(old));
@@ -268,25 +282,20 @@ mod tests {
         fs::write(directory.join("config.json"), config).unwrap();
         fs::write(directory.join("mac-ssh.conf"), "").unwrap();
         fs::write(directory.join("open.mjs"), "old").unwrap();
-        // Stands in for the binary: prints the arguments it was given.
         let binary = home.join("fake bin's");
-        private_write(&binary, "#!/bin/sh\nprintf '%s|' \"$@\"\n", 0o700).unwrap();
+        install_helpers(&home, &binary).unwrap();
         install_helpers(&home, &binary).unwrap();
         let run = |name: &str, args: &[&str]| {
-            // A concurrent fork can briefly inherit the new script's write fd
-            // on Linux. Check permissions, then read it through its interpreter.
-            use std::os::unix::fs::PermissionsExt;
-            let script = home.join(".local/bin").join(name);
-            assert_ne!(script.metadata().unwrap().permissions().mode() & 0o100, 0);
-            let output = Command::new("/bin/sh").arg(script).args(args).output().unwrap();
-            String::from_utf8(output.stdout).unwrap()
+            assert_eq!(fs::read_link(home.join(".local/bin").join(name)).unwrap(), binary);
+            route(name, args.iter().map(|s| s.to_string()).collect()).unwrap()
         };
-        assert_eq!(run("aside", &["repl", "", "it's"]), "aside|repl||it's|");
-        assert_eq!(run("remote-access-browser", &["https://x.dev"]), "open|--|https://x.dev|");
-        assert_eq!(run("xdg-open", &["file:///tmp"]), "open|--|file:///tmp|");
-        assert_eq!(run("xdg-open", &["/"]), "open|--|/|");
+        assert_eq!(run("aside", &["repl", "", "it's"]), ["aside", "repl", "", "it's"]);
+        assert_eq!(run("remote-access-browser", &["https://x.dev"]), ["open", "--", "https://x.dev"]);
+        assert_eq!(run("xdg-open", &["file:///tmp"]), ["open", "--", "file:///tmp"]);
+        assert_eq!(run("xdg-open", &["/"]), ["open", "--", "/"]);
         assert!(!directory.join("open.mjs").exists());
         // A native Aside CLI is never replaced.
+        fs::remove_file(home.join(".local/bin/aside")).unwrap();
         fs::write(home.join(".local/bin/aside"), b"\x7fELF\xff\xfe").unwrap();
         assert!(install_helpers(&home, &binary).unwrap_err().contains("already exists"));
         fs::remove_dir_all(&home).unwrap();
