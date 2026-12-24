@@ -1,4 +1,5 @@
-# Kill the biggest process before memory and zram fill, so SSH stays responsive.
-# Agents (claude, its versioned binary, codex, t3) are spared: killing one loses its session,
-# while test runners and dev servers are what run away. [.] because the env file eats backslashes.
-EARLYOOM_ARGS="-m 6 -s 15 -r 0 --avoid ^(sshd|sshd-session|systemd|systemd-journal|init|tailscaled|containerd|dockerd|earlyoom|claude|codex|t3|[0-9]+[.][0-9]+[.][0-9]+(-[0-9a-f]+)?)$ --prefer ^(node|MainThread|vitest|python|pytest)$"
+# Kill the biggest process before memory runs out, so SSH stays responsive. -s 100 ignores swap: a
+# swap condition held kills back until zram was nearly full and the machine was already thrashing.
+# No --prefer: it picked small workers over the hog. Spared: agents (claude, its versioned binary,
+# codex, t3) and what every agent depends on. [.] because the env file eats backslashes.
+EARLYOOM_ARGS="-m 5,3 -s 100 -r 0 --avoid ^(sshd|sshd-session|systemd|systemd-journal|init|tailscaled|containerd|dockerd|earlyoom|claude|codex|t3|executor|cli-proxy-api|[0-9]+[.][0-9]+[.][0-9]+(-[0-9a-f]+)?)$"

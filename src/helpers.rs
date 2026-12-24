@@ -304,7 +304,7 @@ mod tests {
     #[test]
     fn zram_unit_and_install_commands() {
         for line in [
-            "ExecStart=zramctl --size 16G --algorithm lzo-rle /dev/zram0",
+            "ExecStart=zramctl --size 32G --algorithm lzo-rle /dev/zram0",
             "ExecStart=swapon --priority 100 /dev/zram0",
             "ExecStop=sh -c 'echo 1 > /sys/block/zram0/reset'",
             "WantedBy=multi-user.target",
@@ -323,7 +323,7 @@ mod tests {
 
     #[test]
     fn earlyoom_settings_and_install_commands() {
-        assert!(EARLYOOM_SETTINGS.contains("EARLYOOM_ARGS=\"-m 6 -s 15 -r 0 --avoid ^(sshd|"));
+        assert!(EARLYOOM_SETTINGS.contains("EARLYOOM_ARGS=\"-m 5,3 -s 100 -r 0 --avoid ^(sshd|"));
         assert!(!EARLYOOM_SETTINGS.contains('\\'), "systemd strips backslashes from env files");
         assert_eq!(
             earlyoom_commands("/home/o'neil/earlyoom", false),
