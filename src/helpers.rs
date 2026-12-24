@@ -165,8 +165,11 @@ pub fn zram_commands(unit: &str) -> Vec<String> {
 /// commands when sudo would prompt.
 pub fn install_zram(directory: &Path) -> Value {
     let current = fs::read_to_string(ZRAM_TARGET).is_ok_and(|text| text == ZRAM_UNIT);
-    let active = || Command::new("systemctl").args(["is-active", "--quiet", "zram-swap.service"]).status();
-    if current && active().is_ok_and(|status| status.success()) {
+    let active = Command::new("systemctl")
+        .args(["is-active", "--quiet", "zram-swap.service"])
+        .status()
+        .is_ok_and(|status| status.success());
+    if current && active {
         return "active".into();
     }
     let unit = directory.join("zram-swap.service");
@@ -182,6 +185,8 @@ pub fn install_zram(directory: &Path) -> Value {
         "sudo".into()
     };
     match capture(&program, &args, None, DEFAULT_TIMEOUT) {
+        // Restarting the unit would swapoff everything into RAM, so a running device keeps its size.
+        Ok(output) if output.status == Some(0) && active => "installed; applies when WSL next restarts".into(),
         Ok(output) if output.status == Some(0) => "installed".into(),
         _ => json!({ "run": commands.iter().map(|command| format!("sudo {command}")).collect::<Vec<_>>() }),
     }
@@ -323,7 +328,10 @@ mod tests {
 
     #[test]
     fn earlyoom_settings_and_install_commands() {
-        assert!(EARLYOOM_SETTINGS.contains("EARLYOOM_ARGS=\"-m 5,3 -s 100 -r 0 --avoid ^(sshd|"));
+        assert!(
+            EARLYOOM_SETTINGS
+                .contains("EARLYOOM_ARGS=\"-M 1258291,786432 -s 100,100 -r 0 --sort-by-rss --ignore ^(sshd|")
+        );
         assert!(!EARLYOOM_SETTINGS.contains('\\'), "systemd strips backslashes from env files");
         assert_eq!(
             earlyoom_commands("/home/o'neil/earlyoom", false),
