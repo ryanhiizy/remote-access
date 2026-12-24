@@ -81,7 +81,7 @@ Needs Tailscale on both machines and Rust 1.85+.
 
 1. Enable systemd (`[boot] systemd=true` in `/etc/wsl.conf`), install `openssh-server`,
    `curl` and `iproute2`, and allow key logins only.
-2. Install the helpers (they also install 16 GB of zram swap and earlyoom's settings, or print sudo commands you must run; `status` reports `memoryGuard drifted` until they match):
+2. Install the helpers (they also install 32 GB of zram swap and earlyoom's settings, or print sudo commands you must run; `status` reports `memoryGuard drifted` until they match; a changed zram size applies when WSL next restarts):
    ```sh
    cargo install --locked --path . --root ~/.local
    remote-access install-helpers

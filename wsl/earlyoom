@@ -1,4 +1,6 @@
-# Kill the biggest process before memory and zram fill, so SSH stays responsive.
-# Agents (claude, its versioned binary, codex, t3) are spared: killing one loses its session,
-# while test runners and dev servers are what run away. [.] because the env file eats backslashes.
-EARLYOOM_ARGS="-m 6 -s 15 -r 0 --avoid ^(sshd|sshd-session|systemd|systemd-journal|init|tailscaled|containerd|dockerd|earlyoom|claude|codex|t3|[0-9]+[.][0-9]+[.][0-9]+(-[0-9a-f]+)?)$ --prefer ^(node|MainThread|vitest|python|pytest)$"
+# Kill the process holding the most memory before it runs out, so SSH stays responsive. Fixed sizes
+# (1.2 GB, then SIGKILL at 0.75 GB), because a percentage shrinks as zram takes RAM. -s 100,100
+# ignores swap for both signals. By RSS, because oom_score puts any small process of an agent above a
+# hog elsewhere. --ignore, not --avoid, is a real exemption: agents (claude, its versioned binary,
+# codex, t3) and what every agent depends on. [.] because the env file eats backslashes.
+EARLYOOM_ARGS="-M 1258291,786432 -s 100,100 -r 0 --sort-by-rss --ignore ^(sshd|sshd-session|systemd|systemd-journal|init|tailscaled|containerd|dockerd|earlyoom|claude|codex|t3|executor|cli-proxy-api|[0-9]+[.][0-9]+[.][0-9]+(-[0-9a-f]+)?)$"
